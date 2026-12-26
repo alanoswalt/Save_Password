@@ -3,7 +3,12 @@ import os
 import sqlite3
 
 from app.paths import ALL_USERS_DB
-from encryption.encoder import InvalidMasterPassword, create_vault, unlock_vault
+from encryption.encoder import (
+    InvalidMasterPassword,
+    create_vault,
+    rekey_vault,
+    unlock_vault,
+)
 
 
 class all_users_database:
@@ -95,6 +100,19 @@ class all_users_database:
             raise RuntimeError("Could not look up user") from exc
         return result is not None
 
+    def list_users(self) -> list[str]:
+        """Return sorted usernames that currently have a local vault."""
+        try:
+            with sqlite3.connect(self.name_of_db) as connection:
+                rows = connection.execute(
+                    f"SELECT user_email FROM {self.name_of_table} "
+                    "ORDER BY user_email COLLATE NOCASE"
+                ).fetchall()
+        except sqlite3.Error as exc:
+            log.exception("Could not list users")
+            raise RuntimeError("Could not list users") from exc
+        return [row[0] for row in rows]
+
     def unlock_user(self, user_email: str, password: str) -> bytes | None:
         try:
             with sqlite3.connect(self.name_of_db) as connection:
@@ -111,5 +129,37 @@ class all_users_database:
         except InvalidMasterPassword:
             return None
 
-    def compare_password(self, user_email: str, password: str) -> bool:
-        return self.unlock_user(user_email, password) is not None
+    def change_master_password(
+        self,
+        user_email: str,
+        current_password: str,
+        new_password: str,
+    ) -> bytes:
+        """Re-encrypt the user's vault key with a new master password."""
+        if not new_password:
+            raise ValueError("New master password cannot be empty.")
+
+        if not self.look_for_user(user_email):
+            raise ValueError("User not found.")
+
+        vault_key = self.unlock_user(user_email, current_password)
+        if vault_key is None:
+            raise InvalidMasterPassword("The current master password is incorrect.")
+
+        new_salt, new_encrypted_vault_key = rekey_vault(new_password, vault_key)
+        try:
+            with sqlite3.connect(self.name_of_db) as connection:
+                cursor = connection.execute(
+                    f"UPDATE {self.name_of_table} "
+                    "SET salt = ?, encrypted_vault_key = ? "
+                    "WHERE user_email = ?",
+                    (new_salt, new_encrypted_vault_key, user_email),
+                )
+        except sqlite3.Error as exc:
+            log.exception("Could not update master password")
+            raise RuntimeError("Could not update master password") from exc
+
+        if cursor.rowcount == 0:
+            raise ValueError("User not found.")
+
+        return vault_key

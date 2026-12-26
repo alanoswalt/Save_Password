@@ -40,6 +40,16 @@ def unlock_vault(password: str, salt: bytes, encrypted_vault_key: bytes) -> byte
         raise InvalidMasterPassword("Incorrect master password") from exc
 
 
+def rekey_vault(new_password: str, vault_key: bytes) -> tuple[bytes, bytes]:
+    """Re-encrypt an existing vault key under a new master password and fresh salt."""
+    if not new_password:
+        raise ValueError("New master password cannot be empty.")
+    salt = os.urandom(16)
+    derived_key = derive_key(new_password, salt)
+    encrypted_vault_key = Fernet(derived_key).encrypt(vault_key)
+    return salt, encrypted_vault_key
+
+
 class vault_encoder:
     """Encrypt and decrypt vault fields using an unlocked vault key."""
 
