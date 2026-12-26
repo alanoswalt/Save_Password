@@ -29,6 +29,8 @@ class main_window:
         self.user_app = user_app
         self.data = user_database(self.user_app, vault_key)
         self.password_visible = False
+        self.selected_entry_id = None
+        self.selected_account = None
 
         self.root = root or ctk.CTk()
         for child in self.root.winfo_children():
@@ -417,9 +419,13 @@ class main_window:
         try:
             for item in self.entries_table.get_children():
                 self.entries_table.delete(item)
-            records = self.data.list_entries()
-            for account, username in records:
-                self.entries_table.insert("", tk.END, values=(account, username))
+            records = self.data.list_entries_with_ids()
+            for entry_id, account, username in records:
+                self.entries_table.insert(
+                    "", tk.END, iid=str(entry_id), values=(account, username)
+                )
+            self.selected_entry_id = None
+            self.selected_account = None
             count = len(records)
             self.entry_count_label.configure(
                 text=f"{count} {'entry' if count == 1 else 'entries'}"
@@ -432,7 +438,9 @@ class main_window:
         selected = self.entries_table.selection()
         if not selected:
             return
+        self.selected_entry_id = int(selected[0])
         account, username = self.entries_table.item(selected[0], "values")
+        self.selected_account = account
         self.account_entry.delete(0, tk.END)
         self.account_entry.insert(0, account)
         self.username_entry.delete(0, tk.END)
@@ -457,7 +465,13 @@ class main_window:
             return
 
         try:
-            password = self.data.get_password(account)
+            if (
+                self.selected_entry_id is not None
+                and account == self.selected_account
+            ):
+                password = self.data.get_password_by_id(self.selected_entry_id)
+            else:
+                password = self.data.get_password(account)
             if password is None:
                 self._set_status("Account not found.", error=True)
                 return
@@ -487,7 +501,12 @@ class main_window:
         if not self._validate_form(account, username, password):
             return
         try:
-            self.data.update(account, username, password)
+            if self.selected_entry_id is not None:
+                self.data.update_by_id(
+                    self.selected_entry_id, account, username, password
+                )
+            else:
+                self.data.update(account, username, password)
             self._clear_form()
             self.refresh_entries()
             self._set_status("Entry updated")
@@ -502,11 +521,17 @@ class main_window:
         if not messagebox.askyesno("Delete entry", f"Delete '{account}'?"):
             return
         try:
-            self.data.delete(account)
+            if (
+                self.selected_entry_id is not None
+                and account == self.selected_account
+            ):
+                self.data.delete_by_id(self.selected_entry_id)
+            else:
+                self.data.delete(account)
             self._clear_form()
             self.refresh_entries()
             self._set_status("Entry deleted")
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError) as exc:
             self._set_status(str(exc), error=True)
 
     def _form_values(self):
@@ -528,6 +553,8 @@ class main_window:
         self.password_entry.configure(show="*")
         self.password_visible = False
         self.reveal_button.configure(text="Show password")
+        self.selected_entry_id = None
+        self.selected_account = None
         self.entries_table.selection_remove(self.entries_table.selection())
         self._set_status("Editor cleared")
 

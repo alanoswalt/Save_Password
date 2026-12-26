@@ -208,6 +208,10 @@ class login_window:
             self._show_error("Enter both your username and master password.")
             return
 
+        if any(ord(ch) < 32 for ch in user_email):
+            self._show_error("Username contains unsupported control characters.")
+            return
+
         if self.mode == "signup":
             if password != self.confirm_entry.get():
                 self._show_error("The master passwords do not match.")
@@ -241,7 +245,7 @@ class login_window:
 
             self.user_name_app = user_email
             self.root.quit()
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError) as exc:
             self._show_error(str(exc))
 
     def _show_error(self, message):
