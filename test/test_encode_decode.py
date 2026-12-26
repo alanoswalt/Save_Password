@@ -6,6 +6,7 @@ from encryption.encoder import (
     VaultDecryptionError,
     create_vault,
     derive_key,
+    rekey_vault,
     unlock_vault,
     vault_encoder,
 )
@@ -73,3 +74,16 @@ def test_lookup_digest_is_keyed_and_deterministic():
     assert encoder1.lookup_digest("Google") == encoder1.lookup_digest("Google")
     assert encoder1.lookup_digest("Google") != encoder1.lookup_digest("GitHub")
     assert encoder1.lookup_digest("Google") != encoder2.lookup_digest("Google")
+
+
+@pytest.mark.encode_decode
+def test_rekey_vault_preserves_vault_key_with_new_salt():
+    old_salt, _, vault_key = create_vault("old-master")
+    new_salt, new_encrypted_key = rekey_vault("new-master", vault_key)
+
+    assert new_salt != old_salt
+    assert unlock_vault("new-master", new_salt, new_encrypted_key) == vault_key
+    with pytest.raises(InvalidMasterPassword):
+        unlock_vault("old-master", new_salt, new_encrypted_key)
+    with pytest.raises(ValueError):
+        rekey_vault("", vault_key)

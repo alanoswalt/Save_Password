@@ -30,7 +30,16 @@ def test_database_is_created(user_database_instance):
         }
 
     assert table == ("password_table",)
-    assert columns == {"id", "account", "account_hash", "user_email", "password"}
+    assert columns == {
+        "id",
+        "account",
+        "account_hash",
+        "user_email",
+        "password",
+        "url",
+        "notes",
+        "updated_at",
+    }
 
 
 @pytest.mark.user_database
@@ -175,6 +184,89 @@ def test_migrates_plaintext_account_table(tmp_path):
         raw = connection.execute("SELECT account FROM password_table").fetchone()
     assert isinstance(raw[0], bytes)
     assert raw[0] != b"GitHub"
+    entry = migrated.get_entry("GitHub")
+    assert entry["url"] == ""
+    assert entry["notes"] == ""
+    assert entry["updated_at"] == ""
+
+
+@pytest.mark.user_database
+def test_migrates_v2_encrypted_account_table_to_add_optional_columns(tmp_path):
+    db_file = tmp_path / "v2_encrypted.db"
+    vault_key = Fernet.generate_key()
+    encoder = vault_encoder(vault_key)
+
+    with sqlite3.connect(db_file) as connection:
+        connection.execute(
+            """
+            CREATE TABLE password_table (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account BLOB NOT NULL,
+                account_hash TEXT NOT NULL UNIQUE,
+                user_email BLOB NOT NULL,
+                password BLOB NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            "INSERT INTO password_table (account, account_hash, user_email, password) "
+            "VALUES (?, ?, ?, ?)",
+            (
+                encoder.encode("GitLab"),
+                encoder.lookup_digest("GitLab"),
+                encoder.encode("bob"),
+                encoder.encode("pw"),
+            ),
+        )
+
+    migrated = user_database("bob", vault_key, db_path=str(db_file))
+    entry = migrated.get_entry("GitLab")
+    assert entry["user_email"] == "bob"
+    assert entry["password"] == "pw"
+    assert entry["url"] == ""
+    assert entry["notes"] == ""
+    assert entry["updated_at"] == ""
+
+
+@pytest.mark.user_database
+def test_submit_and_update_url_notes_and_updated_at(user_database_instance):
+    entry_id = user_database_instance.submit(
+        "Bank",
+        "alice",
+        "pw1",
+        url="https://bank.example.com",
+        notes="Recovery PIN: 1234",
+    )
+
+    entry = user_database_instance.get_entry_by_id(entry_id)
+    assert entry["url"] == "https://bank.example.com"
+    assert entry["notes"] == "Recovery PIN: 1234"
+    assert entry["updated_at"]
+
+    # Updating without passing url/notes preserves existing metadata.
+    user_database_instance.update("Bank", "alice2", "pw2")
+    entry_after = user_database_instance.get_entry("Bank")
+    assert entry_after["user_email"] == "alice2"
+    assert entry_after["password"] == "pw2"
+    assert entry_after["url"] == "https://bank.example.com"
+    assert entry_after["notes"] == "Recovery PIN: 1234"
+
+    # Passing explicit empty strings clears them.
+    user_database_instance.update_by_id(
+        entry_id, "Bank", "alice2", "pw2", url="", notes=""
+    )
+    cleared = user_database_instance.get_entry_by_id(entry_id)
+    assert cleared["url"] == ""
+    assert cleared["notes"] == ""
+
+    with sqlite3.connect(user_database_instance.name_of_db) as connection:
+        raw_url, raw_notes, raw_updated = connection.execute(
+            "SELECT url, notes, updated_at FROM password_table WHERE id = ?",
+            (entry_id,),
+        ).fetchone()
+    assert isinstance(raw_url, bytes)
+    assert isinstance(raw_notes, bytes)
+    assert isinstance(raw_updated, bytes)
 
 
 @pytest.mark.user_database
@@ -205,3 +297,26 @@ def test_vault_db_path_preserves_existing_legacy_file_and_rejects_empty(tmp_path
 
     with pytest.raises(ValueError):
         vault_db_path("   ", users_dir=tmp_path)
+
+
+@pytest.mark.user_database
+def test_list_entries_returns_multiple_records(user_database_instance):
+    user_database_instance.submit("GitHub", "alice@gh.com", "pw1")
+    user_database_instance.submit("Google", "alice@gmail.com", "pw2")
+
+    assert user_database_instance.list_entries() == [
+        ("GitHub", "alice@gh.com"),
+        ("Google", "alice@gmail.com"),
+    ]
+
+
+@pytest.mark.user_database
+def test_legacy_v1_schema_without_primary_key_is_rejected(tmp_path):
+    legacy_db = tmp_path / "legacy_v1.db"
+    with sqlite3.connect(legacy_db) as connection:
+        connection.execute(
+            "CREATE TABLE password_table (account TEXT, user_email TEXT, password TEXT)"
+        )
+
+    with pytest.raises(RuntimeError, match="old key format"):
+        user_database("alice", Fernet.generate_key(), db_path=str(legacy_db))
