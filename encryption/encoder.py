@@ -1,4 +1,6 @@
 import base64
+import hashlib
+import hmac
 import os
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -7,6 +9,10 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 class InvalidMasterPassword(ValueError):
     """Raised when a master password cannot unlock a user's vault."""
+
+
+class VaultDecryptionError(ValueError):
+    """Raised when a stored vault field cannot be decrypted."""
 
 
 def derive_key(password: str, salt: bytes) -> bytes:
@@ -38,10 +44,22 @@ class vault_encoder:
     """Encrypt and decrypt vault fields using an unlocked vault key."""
 
     def __init__(self, vault_key: bytes) -> None:
+        self._vault_key = vault_key
         self.fernet = Fernet(vault_key)
 
     def encode(self, field: str) -> bytes:
         return self.fernet.encrypt(field.encode("utf-8"))
 
     def decode(self, encrypted_field: bytes) -> str:
-        return self.fernet.decrypt(encrypted_field).decode("utf-8")
+        try:
+            return self.fernet.decrypt(encrypted_field).decode("utf-8")
+        except (InvalidToken, TypeError, UnicodeDecodeError) as exc:
+            raise VaultDecryptionError("Could not decrypt vault record.") from exc
+
+    def lookup_digest(self, field: str) -> str:
+        """Return a keyed HMAC-SHA256 digest for deterministic lookups."""
+        return hmac.new(
+            self._vault_key,
+            field.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
